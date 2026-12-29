@@ -1597,3 +1597,38 @@ def test_hub_selection_picks_target_over_dspark_companion() -> None:
             [dspark, *shards],
             split_ok=False,
         )
+
+
+@pytest.mark.parametrize("mode", ["auto", "pinned", "pageable"])
+def test_shared_experts_plan(mode, monkeypatch):
+    monkeypatch.setenv("LLAMA_MOE_PIN_LAYERS", "4")
+    plan = gpu_plan(shared_experts=mode, vram_budget_mib=12000, available_ram_bytes=2 * cl.GIB)
+    assert plan.cmd[plan.cmd.index("-lm") + 1] == "mmap"
+    assert "--moe-cache-fit" in plan.cmd
+    env = cl._child_env(plan)
+    assert env["CHONK_VRAM_BUDGET_MIB"] == "12000"
+    assert env["CHONK_SHARED_EXPERTS"] == mode
+    assert env["GGML_CUDA_REGISTER_HOST"] == ("0" if mode == "pageable" else "1")
+    assert env["LLAMA_MOE_CACHE_DIRECT_IO"] == "0"
+    assert "LLAMA_MOE_PIN_LAYERS" not in env and "LLAMA_MOE_PIN_EXPERTS" not in env
+    assert cl.check_host_ram(plan, model=NEMO, available_bytes=2 * cl.GIB) is None
+    with pytest.raises(cl.LaunchConfigError, match="headroom"):
+        cl.check_host_ram(plan, model=NEMO, available_bytes=1)
+
+
+@pytest.mark.parametrize("options", [
+    dict(shared_experts="auto", disk_stream=True), dict(shared_experts="auto", pin_experts=True),
+    dict(shared_experts="auto", os_override="windows"), dict(shared_experts="pinned", pin_budget_gib=4),
+    dict(shared_experts="auto", moe_cache_host_mib=128), dict(shared_experts="auto", nvme_direct_decode="on"),
+    dict(vram_budget_mib=5000, cache_mib=1), dict(vram_budget_mib=-1),
+])
+def test_shared_experts_conflicts(options):
+    with pytest.raises(cl.LaunchConfigError):
+        gpu_plan(**options)
+
+
+def test_worker_options_are_opt_in(monkeypatch):
+    monkeypatch.setenv("CHONK_SHARED_EXPERTS", "auto")
+    monkeypatch.setenv("CHONK_VRAM_BUDGET_MIB", "1")
+    env = cl._child_env(gpu_plan())
+    assert "CHONK_SHARED_EXPERTS" not in env and "CHONK_VRAM_BUDGET_MIB" not in env

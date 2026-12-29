@@ -1269,6 +1269,47 @@
       "new_ctests": [],
       "flags": [],
       "required_receipts": []
+    },
+    {
+      "slot": "25",
+      "milestone": "shared-experts",
+      "max_upstream_files": 4,
+      "max_upstream_add": 133,
+      "max_upstream_del": 47,
+      "allowed_upstream_paths": [
+        "common/common.cpp",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "src/llama-moe-cache.cpp",
+        "tools/server/server-context.cpp"
+      ],
+      "upstream_file_budgets": {
+        "common/common.cpp": {
+          "add": 25,
+          "del": 0
+        },
+        "ggml/src/ggml-cuda/ggml-cuda.cu": {
+          "add": 65,
+          "del": 46
+        },
+        "src/llama-moe-cache.cpp": {
+          "add": 29,
+          "del": 0
+        },
+        "tools/server/server-context.cpp": {
+          "add": 14,
+          "del": 1
+        }
+      },
+      "added_engine_files": [
+        "src/chonk/shared-experts.h"
+      ],
+      "running_added_count": 229,
+      "new_ctests": [],
+      "flags": [
+        "CHONK_SHARED_EXPERTS",
+        "CHONK_VRAM_BUDGET_MIB"
+      ],
+      "required_receipts": []
     }
   ]
 }

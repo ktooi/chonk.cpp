@@ -9,6 +9,8 @@
 
 [Quickstart](#quickstart) | [Models](#models) | [Clients](#clients) | [v2.5.0 highlights](#v250-highlights) | [Source builds](#source-builds) | [Docs](#docs) | [Releases](https://github.com/V3sr/chonk.cpp/releases)
 
+[Fork guide for shared host experts and worker VRAM budgets](docs/SHARED_EXPERTS.md)
+
 ## GPUs & Speed
 
 | Model | RAM (GiB) | RTX 3090 (Cold / Warm) | RTX 5090 (Cold / Warm) |

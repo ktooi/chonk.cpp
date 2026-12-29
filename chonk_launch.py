@@ -207,6 +207,8 @@ PERF_ENV_VARS = (
     # Owned by --disk-stream / --pin-experts. A stale value would undo the mode the user picked.
     "LLAMA_MOE_CACHE_WILLNEED",
     "LLAMA_MOE_PIN_EXPERTS",
+    "CHONK_SHARED_EXPERTS",
+    "CHONK_VRAM_BUDGET_MIB",
     # Owned by the v2.1 NemoChonk prefill selector so inherited shell values never leak into
     # --disk-stream, Vulkan, or non-NemoChonk launches.
     "CHONK_MULTI_SHAPE_GF_CACHE",
@@ -2712,6 +2714,9 @@ def _child_env(plan: LaunchPlan) -> dict[str, str]:
     if "--moe-cache-bias" not in plan.cmd:
         # The engine falls back to this variable, which would make an exact launch non-exact.
         blocked.add("LLAMA_CHONK_ROUTE_BIAS")
+    if "CHONK_SHARED_EXPERTS" in plan.env:
+        blocked.update(("LLAMA_MOE_PIN_LAYERS", "LLAMA_MOE_PIN_RESERVE_MIB", "CHONK_PIN_BUDGET_GIB",
+                        "LLAMA_ARG_MOE_CACHE_HOST_MIB", "LLAMA_ARG_MOE_CACHE_CPU_SHARE"))
     stripped = sorted(blocked.intersection(env))
     for key in stripped:
         del env[key]
@@ -2955,6 +2960,8 @@ def create_launch_plan(
     experimental_sniper: bool = False,
     disk_stream: bool = False,
     pin_experts: bool = False,
+    shared_experts: str = "off",
+    vram_budget_mib: int = 0,
     ludicrous: bool = False,
     chonk_fast: bool = False,
     no_warmup: bool = False,
@@ -3001,6 +3008,18 @@ def create_launch_plan(
         raise LaunchConfigError("--preset quality is exact; drop --blackwell-fp4-prefill")
     if preset == "low-ram" and eff_backend != "cuda":
         raise LaunchConfigError("--preset low-ram streams experts through the CUDA MoE cache; use --backend cuda")
+    if shared_experts not in ("off", "auto", "pinned", "pageable"):
+        raise LaunchConfigError("unknown --shared-experts mode")
+    shared = shared_experts != "off"
+    if not 0 <= vram_budget_mib <= 2147483647:
+        raise LaunchConfigError("--vram-budget-mib is outside 0..2147483647")
+    if (shared or vram_budget_mib) and (eff_backend != "cuda" or os_name != "linux"):
+        raise LaunchConfigError("--shared-experts and --vram-budget-mib require Linux CUDA")
+    if shared and (disk_stream or pin_experts or pin_budget_gib is not None or moe_cache_host_mib
+                   or nvme_direct_decode == "on" or nvme_threads or nvme_qd or preset == "low-ram"):
+        raise LaunchConfigError("--shared-experts conflicts with disk streaming, host tiers and private pinning")
+    if vram_budget_mib and cache_mib:
+        raise LaunchConfigError("--vram-budget-mib requires automatic cache fitting, drop --cache-mib")
     if disk_stream and pin_experts:
         raise LaunchConfigError("--disk-stream and --pin-experts are two modes; pass one of them")
     if (disk_stream or pin_experts) and eff_backend != "cuda":
@@ -3197,7 +3216,7 @@ def create_launch_plan(
                 f"for the 0.85B drafter (-fitt {profile.fitt_mib})"
             )
     auto_load_mode, nvme_stream = "none", False
-    if eff_backend == "cuda" and not pin_experts:
+    if eff_backend == "cuda" and not pin_experts and not shared:
         if eff_family == "glm-loop":
             auto_load_mode, nvme_stream = pick_large_moe_memory(model_file_bytes(model), available_ram_bytes)
         elif hy_v4_flash and profile.use_cmoe and not disk_stream and preset != "low-ram":
@@ -3244,7 +3263,9 @@ def create_launch_plan(
     nvme_env, nvme_notes = plan_nvme(
         nvme_direct_decode, profile, stream=nvme_stream, pin_experts=pin_experts, threads=nvme_threads,
         queue_depth=nvme_qd)
-    load_mode = "mmap" if disk_stream or pin_experts else auto_load_mode
+    if (shared or vram_budget_mib) and not profile.use_cmoe:
+        raise LaunchConfigError("shared experts and VRAM budgets require host experts, use --force-cmoe")
+    load_mode = "mmap" if disk_stream or pin_experts or shared else auto_load_mode
     if load_mode == "none" and nvme_env.get("CHONK_NVME_DIRECT_DECODE") == "1":
         load_mode = "auto"  # direct I/O only reads experts of a mapped file
     if moe_cache_host_mib is not None and moe_cache_host_mib < 0:
@@ -3355,6 +3376,26 @@ def create_launch_plan(
         suffix_patterns=suffix_patterns)
     env.update({**nvme_env, **pin_env, **v30_env})
     notes.extend([*nvme_notes, *pin_notes, *v30_notes])
+    def worker_setting(key: str, value: str) -> None:
+        # Worker controls are opt-in. Never pass a disabled value as a non-empty
+        # environment string to a backend that tests for presence.
+        if value not in ("", "off", "0"):
+            env[key] = value
+
+    worker_setting("CHONK_SHARED_EXPERTS", shared_experts)
+    worker_setting("CHONK_VRAM_BUDGET_MIB", str(vram_budget_mib))
+    if vram_budget_mib:
+        if "--moe-cache-fit" not in cmd:
+            raise LaunchConfigError("--vram-budget-mib requires --moe-cache-fit")
+    if shared:
+        if "--moe-cache-fit" not in cmd and "--moe-cache-mib" not in cmd:
+            raise LaunchConfigError("--shared-experts requires a MoE cache")
+        if "--moe-cache-cpu-share" not in cmd:
+            cmd.extend(["--moe-cache-cpu-share", "0.00"])
+        env.update(LLAMA_MOE_CACHE_DIRECT_IO="0",
+                   CHONK_NVME_DIRECT_DECODE="0", CHONK_HOST_TIER_MIB="0",
+                   GGML_CUDA_REGISTER_HOST="0" if shared_experts == "pageable" else "1")
+        notes.append(f"[chonk] shared experts ({shared_experts}): keep mapped GGUF files immutable")
     cpu_share = os.environ.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
     if (
         "CHONK_HETERO_MOE" in opt_in_env and cpu_share not in (None, "", "0", "0.0", "0.00")
@@ -3667,6 +3708,8 @@ _NATIVE_DEFAULT_ONLY_DESTS: dict[str, tuple[Any, str]] = {
     "experimental_sniper": (False, "--experimental-sniper"),
     "disk_stream": (False, "--disk-stream"),
     "pin_experts": (False, "--pin-experts"),
+    "shared_experts": ("off", "--shared-experts"),
+    "vram_budget_mib": (0, "--vram-budget-mib"),
     "ludicrous": (False, "--ludicrous"),
     "chonk_fast": (False, "--chonk-fast"),
     "moe_cache_bias": (0.0, "--moe-cache-bias"),
@@ -4438,6 +4481,12 @@ def check_host_ram(
     """
     if plan.env.get("LLAMA_MOE_CACHE_WILLNEED") == "1" or ("-lm", "auto") in zip(plan.cmd, plan.cmd[1:]):
         return None
+    if "CHONK_SHARED_EXPERTS" in plan.env:
+        # MemAvailable can already exclude the pages registered by a sibling.
+        # Reserve the private overhead here and admit the group as a whole externally.
+        if available_bytes is not None and available_bytes < GIB:
+            raise LaunchConfigError("shared experts need at least 1 GiB of private headroom")
+        return None
     pin_experts = plan.env.get("LLAMA_MOE_PIN_EXPERTS") == "1"
     if plan.host_table_lazy and not pin_experts:
         return None
@@ -5137,7 +5186,7 @@ def _sku_options(repo, listing):
 
 
 def _direct_off(args):
-    return args.pin_experts or args.nvme_direct_decode == "off" or (
+    return args.shared_experts != "off" or args.pin_experts or args.nvme_direct_decode == "off" or (
         args.nvme_direct_decode == "auto" and any(os.getenv(k, "").strip() == "0"
         for k in ("LLAMA_MOE_CACHE_DIRECT_IO", "CHONK_NVME_DIRECT_DECODE")))
 
@@ -5271,7 +5320,7 @@ def _guard_run(args, plan, memory, *, final):
         env["CHONK_NVME_DIRECT_DECODE"] = "0"
         if h.system == "windows" and "--moe-cache-host-mib" in cmd:
             cmd[cmd.index("--moe-cache-host-mib") + 1] = "0"
-    elif p.spill and p.direct and not args.pin_experts and plan.profile.use_cmoe:
+    elif p.spill and p.direct and not args.pin_experts and args.shared_experts == "off" and plan.profile.use_cmoe:
         env.update(LLAMA_MOE_CACHE_DIRECT_IO="1", CHONK_NVME_DIRECT_DECODE="1")
         fast_startup = os.getenv("CHONK_FAST_STARTUP", "").strip() == "1"
         res_disabled = ("CHONK_HOST_RESERVATIONS" in os.environ and
@@ -6098,6 +6147,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Pass --cache-mib when the MoE cache fit finds no room"
         ),
     )
+    p.add_argument("--shared-experts", choices=("off", "auto", "pinned", "pageable"), default="off",
+                   help="Linux CUDA: share immutable GGUF expert pages. auto permits pageable fallback")
+    p.add_argument("--vram-budget-mib", type=int, default=0,
+                   help="Cap free VRAM used by automatic cache fitting per worker (MiB, 0 uses device free)")
     p.add_argument(
         "--pin-experts",
         action="store_true",
@@ -6213,6 +6266,8 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None) -> LaunchPla
         experimental_sniper=args.experimental_sniper,
         disk_stream=args.disk_stream,
         pin_experts=args.pin_experts,
+        shared_experts=args.shared_experts,
+        vram_budget_mib=args.vram_budget_mib,
         ludicrous=args.ludicrous,
         chonk_fast=args.chonk_fast,
         no_warmup=args.no_warmup,

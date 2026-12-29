@@ -100,7 +100,7 @@ def test_manifest_and_workflow():
             assert set(slot["new_ctests"]) <= set(M["build_targets"])
     workflow = WORKFLOW.read_text(encoding="ascii")
     delta.workflow(workflow, M)
-    assert "--slot 24 --workflow" in workflow
+    assert "--slot 25 --workflow" in workflow
     assert 'CHONK_UNION_EXE="llama_build/bin/test-chonk-bailing3-compat" python3 -B tests/test_chonk_union_direct.py -v' in workflow
     assert "python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json" in workflow
 
@@ -156,12 +156,15 @@ def test_live_patch_matches_chonk_delta_manifest():
             "6e261270d8c16600e1c8db50c64fc9a5cbc2615140a30b5922b29a6d7659fad1": "21",
             "ea594e080cccb72fc9a9348578044cc8dd27131b01a7f82aebaa97ed55560bfa": "22",
             "e3d12f6c6602aede4c5da116e51e50b09e61614331c8f0605f76b39dd8981ec9": "23",
-        }.get(digest, "24")
+            "6e2532fc9a18256897650c534420531b23f6598185ef86baddb4dcafbc91c805": "24",
+        }.get(digest, "25")
         if slot >= "08":
             check_slot_defaults(PATCH.read_bytes().decode(), slot, ROOT / "chonk_launch.py")
         args = [slot, "--launcher", ROOT / "chonk_launch.py"]
     result = invoke("--patch", PATCH, "--workflow", WORKFLOW, "--slot", *args)
     assert result.returncode == 0, result.stderr
+    if args[0] == "25":
+        assert result.stdout.strip() == "PASS slot 25: 109 upstream, 229 added"
     if args[0] == "24":
         assert result.stdout.strip() == "PASS slot 24: 109 upstream, 228 added"
 
@@ -174,6 +177,13 @@ def test_slot_05_preserves_every_upstream_edit():
         base_repo = Path(llama_src) if llama_src else (ROOT / "llama_src")
         if not llama_src and not (base_repo / ".git").exists():
             pytest.skip("Set CHONK_LLAMA_SRC to verify per-slot upstream line budgets against pinned base")
+        slot25 = M["slots"][20]
+        if slot25["added_engine_files"][0] in files:
+            prior24 = delta.parse_patch(
+                delta.git("show", "d0942376bf11b9c464b42e7f0e8d32faec43a9c1:patches/chonk-v2.4.patch", cwd=ROOT)
+            )
+            delta.check_budget(delta.patch_stats(prior24, files, delta.upstream_paths(M, M["slots"])), slot25)
+            files = prior24
         slot16 = M["slots"][11]
         if slot16["added_engine_files"][0] in files:
             parent = "1fdc8788bab959a4c050fa4dbb91ad28ac16f772"
