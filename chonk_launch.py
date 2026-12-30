@@ -3008,7 +3008,7 @@ def create_launch_plan(
         raise LaunchConfigError("--preset quality is exact; drop --blackwell-fp4-prefill")
     if preset == "low-ram" and eff_backend != "cuda":
         raise LaunchConfigError("--preset low-ram streams experts through the CUDA MoE cache; use --backend cuda")
-    if shared_experts not in ("off", "auto", "pinned", "pageable"):
+    if shared_experts not in ("off", "auto", "pinned", "pageable", "memfd"):
         raise LaunchConfigError("unknown --shared-experts mode")
     shared = shared_experts != "off"
     if not 0 <= vram_budget_mib <= 2147483647:
@@ -6147,8 +6147,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Pass --cache-mib when the MoE cache fit finds no room"
         ),
     )
-    p.add_argument("--shared-experts", choices=("off", "auto", "pinned", "pageable"), default="off",
-                   help="Linux CUDA: share immutable GGUF expert pages. auto permits pageable fallback")
+    p.add_argument("--shared-experts", choices=("off", "auto", "pinned", "pageable", "memfd"), default="off",
+                   help="Linux CUDA: memfd shares a pinned copy between trusted workers. auto allows pageable GGUF fallback")
     p.add_argument("--vram-budget-mib", type=int, default=0,
                    help="Cap free VRAM used by automatic cache fitting per worker (MiB, 0 uses device free)")
     p.add_argument(

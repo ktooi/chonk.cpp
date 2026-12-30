@@ -1599,7 +1599,7 @@ def test_hub_selection_picks_target_over_dspark_companion() -> None:
         )
 
 
-@pytest.mark.parametrize("mode", ["auto", "pinned", "pageable"])
+@pytest.mark.parametrize("mode", ["auto", "pinned", "pageable", "memfd"])
 def test_shared_experts_plan(mode, monkeypatch):
     monkeypatch.setenv("LLAMA_MOE_PIN_LAYERS", "4")
     plan = gpu_plan(shared_experts=mode, vram_budget_mib=12000, available_ram_bytes=2 * cl.GIB)

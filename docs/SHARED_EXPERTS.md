@@ -1,8 +1,8 @@
 # Shared host experts on Linux CUDA
 
 This fork runs one server process per replica. Each server opens a complete GGUF
-(or the same ordered set of shards). Only the immutable, file-backed MoE expert
-pages are shared. There is no coordinator, model conversion or new weight file.
+(or the same ordered set of shards). Workers share host MoE experts via the file cache or an optional pinned
+memfd. Neither path needs a separate daemon or a converted model.
 Request routing, KV, CUDA contexts, draft state, scratch space, graphs and GPU
 expert caches remain per process. A replica uses one visible GPU. Two replicas
 on two GPUs do not split a model between them.
@@ -33,13 +33,53 @@ Check the CUDA toolkit redistribution terms before distributing a bundle.
 Extract the archive on the target and run the following from its top directory.
 Use the fork's bundled server. Older releases do not implement these controls.
 
-## Probe the mapping before loading a model
+## Probe direct GGUF registration before loading a model
 
 Use the same account and mount as the server. With idle devices run
 `CUDA_DEVICE_ORDER=PCI_BUS_ID python3 probe_shared_experts.py /models/a.gguf --cuda 0 1`.
 This uses only a 64 MiB slice plus driver contexts. Use `--workers 2` instead of
 `--cuda 0 1` for a CPU-only measurement. Expect combined PSS near 64 MiB on
-an otherwise idle local file. If CUDA registration fails, test `pageable`.
+an otherwise idle local file. This probe tests direct mappings only.
+A read-only registration failure does not rule out `memfd`.
+
+## Pinned replicas without read-only host registration
+
+Use `--shared-experts memfd` on each Linux CUDA worker with the same GGUF.
+Replace `auto` in both examples below. This mode creates **one RAM copy**
+of the union of the host expert ranges. It leaves the source GGUF read-only.
+Each worker maps the same size-sealed memfd with MAP_SHARED and registers its
+own view with CUDA Portable and Mapped. This avoids the ReadOnly registration
+flag that some drivers reject. Registration must preserve the host address on
+that worker. Different workers may map the file at different addresses.
+Cache fills, prefill staging and prefetch use the local registered address.
+Startup fails if registration fails or any cache group lacks in-graph fill.
+No silent fallback to pageable memory or private copies occurs.
+
+Use a **dedicated UID for mutually trusted workers** in the same network
+namespace. The mapping must permit writes for CUDA registration. Workers
+treat it as read-only, but a malicious peer under that UID could modify
+weights. The seals prevent resizing, not writes. Keep unrelated jobs and
+untrusted plugins under a different UID. This mode requires Linux memfd,
+abstract Unix sockets, descriptor passing and CUDA host registration.
+
+The first process binds an abstract socket and copies the tensor ranges in
+bounded chunks before publishing. Peers check SO_PEERCRED in both directions
+and compare the ordered file identity (device, inode, length, mtime) and
+range layout. A hash only selects the socket. All workers receive the same
+backing and listener descriptors so a survivor can admit new workers. Linux
+releases the backing on the last close and unmap. A concurrent startup can
+wait up to ten minutes for publication. Start workers sequentially for
+predictable RAM and VRAM admission. Never modify or truncate a live GGUF.
+
+Budget one non-reclaimable expert copy per distinct layout, plus private
+overhead per worker, driver resources and room for the source page cache.
+Do not combine memfd and file-backed sharing in a single-copy budget.
+This allocation does not use the /dev/shm mount. Cgroup limits still apply.
+Verify `mode=memfd`, `registered_bytes >= expert_bytes > 0`, and
+`groups_in_graph == groups > 0` on every server. The graph count describes
+eligibility, not actual replay frequency. Compare the device and inode of
+`/memfd:chonk-experts (deleted)` in /proc/PID/maps across replicas and sum
+their mapping PSS. Each GPU still fetches its own cache misses over PCIe.
 
 ## Launch and verify
 
@@ -59,6 +99,7 @@ python3 chonk_launch.py --bin-dir bin --model /models/a.gguf --backend cuda \
   the shared, pageable mapping. Expect lower throughput and potential disk I/O.
 * `pinned` fails startup unless every span is registered with the same device
   address. Check graph eligibility separately. Limit concurrent cold starts.
+* `memfd` requires the shared pinned copy and in-graph fill described above.
 * `pageable` skips CUDA registration and keeps the same shared mappings.
   Neither fallback nor an explicit pageable request creates a private full
   expert copy. Do not combine sharing with disk streaming or private pinning.

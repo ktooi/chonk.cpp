@@ -164,7 +164,7 @@ def test_live_patch_matches_chonk_delta_manifest():
     result = invoke("--patch", PATCH, "--workflow", WORKFLOW, "--slot", *args)
     assert result.returncode == 0, result.stderr
     if args[0] == "25":
-        assert result.stdout.strip() == "PASS slot 25: 109 upstream, 229 added"
+        assert result.stdout.strip() == "PASS slot 25: 109 upstream, 230 added"
     if args[0] == "24":
         assert result.stdout.strip() == "PASS slot 24: 109 upstream, 228 added"
 
@@ -182,7 +182,9 @@ def test_slot_05_preserves_every_upstream_edit():
             prior24 = delta.parse_patch(
                 delta.git("show", "d0942376bf11b9c464b42e7f0e8d32faec43a9c1:patches/chonk-v2.4.patch", cwd=ROOT)
             )
-            delta.check_budget(delta.patch_stats(prior24, files, delta.upstream_paths(M, M["slots"])), slot25)
+            stats = delta.patch_stats(prior24, files, delta.upstream_paths(M, M["slots"]),
+                                      base_repo=base_repo, base_commit=M["base_commit"])
+            delta.check_budget(stats, slot25)
             files = prior24
         slot16 = M["slots"][11]
         if slot16["added_engine_files"][0] in files:

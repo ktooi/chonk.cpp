@@ -1273,12 +1273,14 @@
     {
       "slot": "25",
       "milestone": "shared-experts",
-      "max_upstream_files": 4,
-      "max_upstream_add": 133,
-      "max_upstream_del": 47,
+      "max_upstream_files": 6,
+      "max_upstream_add": 131,
+      "max_upstream_del": 16,
       "allowed_upstream_paths": [
         "common/common.cpp",
         "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "src/llama-model.cpp",
+        "src/llama-model.h",
         "src/llama-moe-cache.cpp",
         "tools/server/server-context.cpp"
       ],
@@ -1288,12 +1290,20 @@
           "del": 0
         },
         "ggml/src/ggml-cuda/ggml-cuda.cu": {
-          "add": 65,
-          "del": 46
+          "add": 34,
+          "del": 2
+        },
+        "src/llama-model.cpp": {
+          "add": 4,
+          "del": 2
+        },
+        "src/llama-model.h": {
+          "add": 1,
+          "del": 0
         },
         "src/llama-moe-cache.cpp": {
-          "add": 29,
-          "del": 0
+          "add": 53,
+          "del": 11
         },
         "tools/server/server-context.cpp": {
           "add": 14,
@@ -1301,9 +1311,10 @@
         }
       },
       "added_engine_files": [
-        "src/chonk/shared-experts.h"
+        "src/chonk/shared-experts.h",
+        "src/chonk/expert-arena.h"
       ],
-      "running_added_count": 229,
+      "running_added_count": 230,
       "new_ctests": [],
       "flags": [
         "CHONK_SHARED_EXPERTS",
