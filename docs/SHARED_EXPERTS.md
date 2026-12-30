@@ -52,6 +52,12 @@ own view with CUDA Portable and Mapped. This avoids the ReadOnly registration
 flag that some drivers reject. Registration must preserve the host address on
 that worker. Different workers may map the file at different addresses.
 Cache fills, prefill staging and prefetch use the local registered address.
+The generic expert scheduler uses this address for both gaps between
+cache hits and the final range, including any required MMQ padding.
+The cumulative `shared_experts.memfd_scheduler_bytes` field at
+`/chonk_stats` counts bytes submitted through this specific path, including
+padding. It can stay at zero for graph fills and other prefill routes.
+It does not measure total PCIe traffic or time spent on the transfer.
 Startup fails if registration fails or any cache group lacks in-graph fill.
 No silent fallback to pageable memory or private copies occurs.
 

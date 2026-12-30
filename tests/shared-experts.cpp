@@ -135,8 +135,47 @@ static void test_arena() {
     assert(static_cast<const char *>(fresh.source(m[0].addr + 4))[32] == 0);
 }
 
+static void test_scheduler_upload() {
+    const auto m = open_file("scheduler");
+    auto * w = m[0].addr;
+    constexpr size_t row = 1024;
+    std::vector<unsigned char> expected(3 * row);
+    for (size_t i = 0; i < expected.size(); ++i) { expected[i] = (i % 251) + 1; }
+    int fd = open("scheduler", O_RDWR);
+    assert(fd >= 0 && pwrite(fd, expected.data(), expected.size(), 0) == ssize_t(expected.size()));
+    close(fd);
+    chonk::SharedExperts s;
+    auto unexpected = [](const void *) { assert(false); };
+    assert(!s.upload_slice(w, 0, row, unexpected));
+    s.add(m, w, row);
+    s.add(m, w, expected.size());
+    s.start(m, "memfd", pin, unpin);
+    // A fallback read of the original mapping must fail this test.
+    assert(mprotect(w, m[0].size, PROT_NONE) == 0);
+    assert(!s.upload_slice(w + 3 * row, 0, 1, unexpected));
+    std::vector<unsigned char> dst(3 * row);
+    auto transfer = [&](size_t offset, size_t bytes) {
+        assert(s.upload_slice(w, offset, bytes, [&](const void * src) {
+            assert(src == static_cast<const unsigned char *>(s.source(w)) + offset);
+            std::memcpy(dst.data() + offset, src, bytes);
+        }));
+    };
+    transfer(0, row);
+    transfer(row, row + 512); // include the scheduler's MMQ padding
+    transfer(2 * row, row);
+    assert(dst == expected && s.scheduled_bytes() == 3 * row + 512);
+    for (size_t offset : {expected.size() - 1, SIZE_MAX}) {
+        try {
+            s.upload_slice(w, offset, 2, unexpected);
+            assert(false);
+        } catch (const std::runtime_error &) {}
+    }
+    assert(munmap(w, m[0].size) == 0);
+}
+
 int main() {
     test_arena();
+    test_scheduler_upload();
     const auto m = open_file("model");
     for (const auto & mode : {std::string("pinned"), std::string("auto"), std::string("pageable")}) {
         calls = 0;
