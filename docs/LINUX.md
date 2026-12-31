@@ -68,6 +68,26 @@ The server listens on `127.0.0.1:8080`. For the source build above, `run_chonk.s
 
 For this 95B `Q8_0-MXFP4` example, 64 GB of system RAM is a practical minimum for the default full-RAM load (`-lm none`). The experts alone occupy 46,512 MiB of pinned RAM. That minimum does not apply to `--disk-stream` or direct NVMe decode.
 
+## Share host experts across CUDA replicas
+
+Use `--shared-experts memfd` when several trusted Linux processes load the same MoE model. The first process copies the host expert tensors into one Linux memory file. Each replica registers its own mapping with CUDA for in-graph cache fills. GPU expert caches, KV caches and request state stay private. The default is `off`.
+
+**Use a dedicated account for mutually trusted workers.** The mappings are writable for CUDA registration. Size seals prevent resizing, but a peer can change the contents. Workers check the effective UID at both ends of an abstract Unix socket and must share a network namespace. Keep all GGUF shards immutable. Workers compare the device, inode, size and modification time of each shard and the layout of the expert ranges.
+
+For the Q8_0-MXFP4 model above, set `MODEL` to its path. Run this command in two terminals, first with `GPU=0` and then with `GPU=1`. Wait for the first server to report healthy before timing the second.
+
+```bash
+./scripts/run_chonk.sh --model "$MODEL" --backend cuda --gpu-index "$GPU" \
+  --host 127.0.0.1 --port "$((18331 + GPU))" --ctx 32768 --n-parallel 1 \
+  --force-cmoe --cache-mib 10240 --shared-experts memfd
+```
+
+Inspect `shared_experts` in `GET /chonk_stats` on both ports. Check that `groups_in_graph` equals `groups`. Each process reports its full `registered_bytes`, including page padding. To verify sharing, compare the device and inode of `memfd:chonk-experts` in each server's `/proc/PID/maps` and sum the mappings' PSS in `/proc/PID/smaps`. Summing RSS counts the same pages more than once.
+
+- Allow RAM for one pinned allocation per distinct layout, private process memory and the file cache. The creator checks for at least 1 GiB of headroom after allocation. This estimate cannot reserve RAM or prevent concurrent allocations.
+- Use this mode without disk streaming, private expert pinning, HostTier, CPU cold misses or route tracing. Startup fails if the driver cannot register the arena at matching host and device addresses or any group cannot fill in graph.
+- A surviving replica can admit a replacement. After the last worker exits the kernel frees the arena. Cache misses still use host bandwidth on every GPU.
+
 ## Less RAM than the model
 
 The CUDA MoE cache supports two explicit low-RAM modes. Choose one. The launcher rejects both flags together.

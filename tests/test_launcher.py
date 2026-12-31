@@ -1597,3 +1597,50 @@ def test_hub_selection_picks_target_over_dspark_companion() -> None:
             [dspark, *shards],
             split_ok=False,
         )
+
+
+@pytest.mark.parametrize("cache_mib", [0, 10240])
+def test_shared_experts_plan(cache_mib, monkeypatch):
+    monkeypatch.setenv("LLAMA_MOE_PIN_LAYERS", "4")
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", "0.5")
+    plan = gpu_plan(shared_experts="memfd", cache_mib=cache_mib, available_ram_bytes=2 * cl.GIB)
+    assert plan.cmd[plan.cmd.index("-lm") + 1] == "mmap"
+    assert ("--moe-cache-mib" if cache_mib else "--moe-cache-fit") in plan.cmd
+    assert plan.cmd.count("--moe-cache-cpu-share") == 1
+    assert plan.cmd[plan.cmd.index("--moe-cache-cpu-share") + 1] == "0.00"
+    env = cl._child_env(plan)
+    assert env["CHONK_SHARED_EXPERTS"] == "memfd"
+    assert env["GGML_CUDA_REGISTER_HOST"] == "1"
+    assert env["LLAMA_MOE_CACHE_DIRECT_IO"] == env["CHONK_NVME_DIRECT_DECODE"] == "0"
+    assert not {"LLAMA_MOE_PIN_LAYERS", "LLAMA_MOE_PIN_EXPERTS", "LLAMA_ARG_MOE_CACHE_CPU_SHARE"} & env.keys()
+    assert cl.check_host_ram(plan, model=NEMO, available_bytes=2 * cl.GIB) is None
+    with pytest.raises(cl.LaunchConfigError, match="headroom"):
+        cl.check_host_ram(plan, model=NEMO, available_bytes=1)
+
+
+@pytest.mark.parametrize("options", [
+    dict(disk_stream=True), dict(pin_experts=True), dict(os_override="windows"), dict(backend="vulkan"),
+    dict(pin_budget_gib=4), dict(moe_cache_host_mib=128), dict(nvme_direct_decode="on"), dict(preset="low-ram"),
+    dict(hetero_moe=True), dict(route_trace=Path("trace")),
+])
+def test_shared_experts_conflicts(options):
+    with pytest.raises(cl.LaunchConfigError, match="shared-experts"):
+        gpu_plan(shared_experts="memfd", **options)
+
+
+def test_shared_experts_prevent_automatic_disk_fallback(monkeypatch):
+    monkeypatch.setattr(cl, "pick_low_ram_mode", lambda *a, **kw: "disk-stream")
+    plan = gpu_plan(shared_experts="memfd", preset="auto", available_ram_bytes=2 * cl.GIB)
+    assert plan.env["CHONK_SHARED_EXPERTS"] == "memfd"
+    assert plan.env.get("LLAMA_MOE_CACHE_WILLNEED") != "1"
+    assert plan.env["CHONK_NVME_DIRECT_DECODE"] == "0"
+
+
+def test_shared_experts_are_opt_in(monkeypatch):
+    monkeypatch.setenv("CHONK_SHARED_EXPERTS", "memfd")
+    default = gpu_plan()
+    disabled = gpu_plan(shared_experts="off")
+    assert default.cmd == disabled.cmd and default.env == disabled.env
+    assert "CHONK_SHARED_EXPERTS" not in cl._child_env(default)
+    with pytest.raises(cl.LaunchConfigError, match="unknown"):
+        gpu_plan(shared_experts="unsupported")

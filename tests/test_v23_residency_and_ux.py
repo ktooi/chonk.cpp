@@ -147,6 +147,7 @@ def test_unusable_header_keeps_the_tier_table(tmp_path, tier, arch):
 
 @pytest.mark.parametrize("option", [
     {"force_cmoe": True}, {"cache_mib": 4096}, {"disk_stream": True}, {"pin_experts": True}, {"ludicrous": True},
+    {"shared_experts": "memfd"},
 ])
 def test_cache_options_keep_the_cache_on_a_model_that_fits(cascade, option):
     p = plan(cascade, **option)

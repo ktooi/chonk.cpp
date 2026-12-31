@@ -115,7 +115,7 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
     new = patch_text.count("\nnew file mode ")
     desktop_sha = "bb46fccc69afa6fef4b9d148dc02cf169288a9961777e821b467933583bfca90"
-    counts = (99, 209) if hashlib.sha256(patch_text.encode()).hexdigest() == desktop_sha else (109, 228)
+    counts = (99, 209) if hashlib.sha256(patch_text.encode()).hexdigest() == desktop_sha else (109, 230)
     assert (len(files) - new, new) == counts, "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
